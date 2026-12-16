@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.ui.geometry.Size
 import kotlin.math.floor
 import android.view.HapticFeedbackConstants
@@ -11,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -62,6 +64,22 @@ fun HiFiKnob(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val view = LocalView.current
+    val palette = HiFi.palette
+    if (LOW_RESOURCE_MODE) {
+        Box(
+            modifier.size(size)
+                .background(palette.anodizedLight, CircleShape)
+                .clickable(role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    onClick()
+                }
+                .semantics { this.contentDescription = contentDescription },
+            contentAlignment = Alignment.Center,
+            content = content
+        )
+        return
+    }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -69,8 +87,6 @@ fun HiFiKnob(
         animationSpec = if (pressed) tween(80, easing = HiFiMotion.Easing) else HiFiMotion.spring(),
         label = "knob_press"
     )
-    val view = LocalView.current
-    val palette = HiFi.palette
     val grooves = size >= 56.dp
     Box(
         modifier = modifier
@@ -247,6 +263,11 @@ fun SpectrumRing(
     restColor: Color = HiFi.palette.spectrumInactive
 ) {
     val lite = LocalHiFiLite.current
+    // Keep an explicit loading cue even without the animated ring.
+    if (LOW_RESOURCE_MODE) {
+        if (mode == RingMode.Loading) HiFiActivityIndicator(modifier = modifier)
+        return
+    }
     val animate = !lite && mode != RingMode.Paused
     val cache = remember(bars) { SpectrumRingCache(bars) }
     val clock: State<Float> = if (animate) {

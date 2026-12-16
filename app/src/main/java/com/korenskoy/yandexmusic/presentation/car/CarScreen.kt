@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.car
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
@@ -470,7 +471,7 @@ fun CarScreen(
         val standingShort = if (lyingShape) 0f else carStandingShortfall(usableHeight, u.factor)
         val farFocus = if (lyingShape) Offset(if (steeringWheelOnLeft) 0.78f else 0.22f, 0.45f) else Offset(0.5f, 0.25f)
         HiFiBackdrop(tint = tint, coverUrl = coverUrl, glowCenter = farFocus, bottomFade = !lyingShape)
-        if (lyingShape) {
+        if (lyingShape && !LOW_RESOURCE_MODE) {
             // Darken the driver's side so text reads at a glance
             val groundColor = palette.ground
             Box(
@@ -2068,22 +2069,18 @@ private fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
     val context = LocalContext.current
     val tint: ArtworkTint = LocalArtworkTint.current
     val shape = RoundedCornerShape(u(30f))
+    val frame = modifier.aspectRatio(1f)
     Box(
-        modifier
-            .aspectRatio(1f)
+        if (LOW_RESOURCE_MODE) frame.background(HiFi.palette.placeholder) else frame
             .hifiSoftShadow(shape, u(44f), tint.primary.copy(alpha = 0.45f))
             .clip(shape)
             .background(Brush.linearGradient(listOf(tint.primary, tint.secondary)))
     ) {
-        AnimatedContent(
-            targetState = track?.coverUri,
-            transitionSpec = { fadeIn(HiFiMotion.large()) togetherWith fadeOut(HiFiMotion.large()) },
-            label = "car_cover"
-        ) { uri ->
+        val image: @Composable (String?) -> Unit = { uri ->
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .cover(uri, CoverSize.Large)
-                    .crossfade(true)
+                    .crossfade(!LOW_RESOURCE_MODE)
                     .apply { if (track?.isRadio == true) browserUserAgent() }
                     .build(),
                 contentDescription = track?.title,
@@ -2093,8 +2090,13 @@ private fun CarCover(u: Scale, track: TrackDetailsDto?, modifier: Modifier) {
                     .then(if (track?.isRadio == true) Modifier.background(Color.White).padding(u(60f)) else Modifier)
             )
         }
+        if (LOW_RESOURCE_MODE) image(track?.coverUri) else AnimatedContent(
+            targetState = track?.coverUri,
+            transitionSpec = { fadeIn(HiFiMotion.large()) togetherWith fadeOut(HiFiMotion.large()) },
+            label = "car_cover"
+        ) { image(it) }
         // Gloss
-        Box(
+        if (!LOW_RESOURCE_MODE) Box(
             Modifier
                 .fillMaxSize()
                 .drawWithCache {

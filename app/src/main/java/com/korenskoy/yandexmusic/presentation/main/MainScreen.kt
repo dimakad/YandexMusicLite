@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.main
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.layout.safeDrawing
 import com.korenskoy.yandexmusic.presentation.hifi.LocalLyrics
@@ -255,8 +256,8 @@ fun MainScreen(
     val isLandscape = com.korenskoy.yandexmusic.utils.isLandscapeWindow()
 
     // One tint for the whole app: the playing cover, or the station's brand colours on air
-    val autoLite = rememberHiFiLite()
-    val lite = when (animationMode) {
+    val autoLite = LOW_RESOURCE_MODE || rememberHiFiLite()
+    val lite = LOW_RESOURCE_MODE || when (animationMode) {
         AnimationMode.FULL -> false
         AnimationMode.MINIMUM -> true
         else -> autoLite
@@ -269,7 +270,7 @@ fun MainScreen(
         }
     }
     val coverForTint = if (currentTrack?.isRadio == true) null else currentTrack?.coverUri.toCoverUrl(CoverSize.Small)
-    val appTint = rememberArtworkTint(coverForTint, stationTint)
+    val appTint = if (LOW_RESOURCE_MODE) ArtworkTint.Neutral else rememberArtworkTint(coverForTint, stationTint)
     val tabStates = rememberSaveableStateHolder()
     val windowSizeDp = com.korenskoy.yandexmusic.utils.currentWindowSizeDp()
     val singleRowDock = isLandscape && windowSizeDp.widthDp >= 580
@@ -667,6 +668,7 @@ private fun Modifier.sharedCover(scope: SharedTransitionScope, visibility: Anima
  */
 @Composable
 private fun PrefetchCovers(viewModel: MainViewModel, track: TrackDetailsDto?) {
+    if (LOW_RESOURCE_MODE) return
     val context = LocalContext.current
     val queue by viewModel.currentPlaylist.collectAsStateWithLifecycle()
     val wavePreview by viewModel.wavePreview.collectAsStateWithLifecycle()

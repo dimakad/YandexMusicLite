@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
@@ -154,7 +155,7 @@ private fun SkeletonBlock(pulse: State<Float>?, modifier: Modifier, radius: Dp) 
 /** The Hi-Fi activity mark: a thin arc turning in place, drawn and rotated in the draw phase. */
 @Composable
 fun HiFiActivityIndicator(modifier: Modifier = Modifier, size: Dp = 22.dp, color: Color = HiFi.palette.textPrimary) {
-    val turn = rememberInfiniteTransition(label = "activity").animateFloat(
+    val turn = if (LOW_RESOURCE_MODE) null else rememberInfiniteTransition(label = "activity").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
@@ -168,7 +169,7 @@ fun HiFiActivityIndicator(modifier: Modifier = Modifier, size: Dp = 22.dp, color
             .drawBehind {
                 val stroke = (size.toPx() / 11f).coerceAtLeast(1.5f)
                 drawCircle(color.copy(alpha = 0.18f), radius = this.size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
-                rotate(turn.value) {
+                rotate(turn?.value ?: 0f) {
                     drawArc(
                         color = color,
                         startAngle = 0f,

@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.car
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -24,8 +25,12 @@ internal fun CarTimeline(
 ) {
     var scrub by remember(durationMs) { mutableStateOf<Float?>(null) }
     Column(modifier.fillMaxWidth()) {
-        HiFiTimeline(progress, durationMs, isPlaying, onSeek, unit = u(1f), height = 40f, onScrub = { scrub = it })
-        TimeReadout(progress, durationMs, scrub, fontSize = u.sp(20f), lineHeight = u.sp(24f), lift = u(2f))
+        HiFiTimeline(
+            progress, durationMs, isPlaying, onSeek, unit = u(1f), height = 40f,
+            readoutSize = u.sp(20f), readoutHeight = u.sp(24f), readoutLift = u(2f),
+            onScrub = { scrub = it }
+        )
+        if (!LOW_RESOURCE_MODE) TimeReadout(progress, durationMs, scrub, fontSize = u.sp(20f), lineHeight = u.sp(24f), lift = u(2f))
     }
 }
 

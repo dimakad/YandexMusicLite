@@ -429,7 +429,8 @@ class PlaybackController @Inject constructor(
         protectedWindow = { protectedWindow.hardKeepIds to protectedWindow.softKeepIds },
         isCompatibleSound = { soundMode.compatible.value },
         isScreenInteractive = { screenInteractive.isScreenOn() },
-        hasHealthyPlaybackBuffer = { playerRepository.bufferedAheadMs >= RESERVE_HEADROOM_MS }
+        hasHealthyPlaybackBuffer = { playerRepository.bufferedAheadMs >= RESERVE_HEADROOM_MS },
+        eco = BuildConfig.LOW_RESOURCE_MODE
     )
 
     private var currentPlayJob: Job? = null
@@ -470,7 +471,10 @@ class PlaybackController @Inject constructor(
             .onEach { mb -> protectedWindow.limitBytes = mb * 1024L * 1024L }
             .launchIn(scope)
         combine(_currentPlaylist, _currentTrack) { queue, current -> queue to current }
-            .onEach { (queue, current) -> protectedWindow.updateWindow(queue, current, recentPlayedTrackIds.snapshot()) }
+            .onEach { (queue, current) ->
+                protectedWindow.updateWindow(queue, current, recentPlayedTrackIds.snapshot())
+                reserveKeeper.queueChanged()
+            }
             .launchIn(scope)
         censorBypass.trackCount
             .onEach {
@@ -564,6 +568,7 @@ class PlaybackController @Inject constructor(
         // While the screen is off, reduce disk wakeups to every 90s (#10).
         scope.launch {
             while (true) {
+                playerRepository.isPlaying.first { it }
                 val interval = if (screenInteractive.isScreenOn()) SNAPSHOT_INTERVAL_MS else SNAPSHOT_INTERVAL_SCREEN_OFF_MS
                 delay(interval)
                 if (playerRepository.isPlaying.value) persistSession()
@@ -655,13 +660,16 @@ class PlaybackController @Inject constructor(
         }
 
         val currentIndex = effectivePlaylist.indexOfFirst { it.idString == trackId }
-        // The user's own files need no links
-        val upcoming = effectivePlaylist.drop(currentIndex + 1).take(3).filterNot { it.isLocal || it.isRadio }.map { it.idString }
-        if (upcoming.isNotEmpty()) preloadManager.preloadTracks(upcoming)
-        effectivePlaylist.getOrNull(currentIndex + 1)?.let { prepareStandbyWhenSettled(it) }
+        // Eco fills the next two slots through the reserve. The normal end-of-track
+        // signal prepares the decoder, without a second stream for the whole song.
+        if (!BuildConfig.LOW_RESOURCE_MODE) {
+            val upcoming = effectivePlaylist.drop(currentIndex + 1).take(3).filterNot { it.isLocal || it.isRadio }.map { it.idString }
+            if (upcoming.isNotEmpty()) preloadManager.preloadTracks(upcoming)
+            effectivePlaylist.getOrNull(currentIndex + 1)?.let { prepareStandbyWhenSettled(it) }
+        }
 
-        // Continuous queue auto-refill: fewer than 20 tracks left in My Wave
-        if (_currentSource.value == PlaylistSource.VIBE && effectivePlaylist.size - currentIndex <= 20) {
+        // Eco relies on the existing short-shelf refill and the end-of-track request.
+        if (!BuildConfig.LOW_RESOURCE_MODE && _currentSource.value == PlaylistSource.VIBE && effectivePlaylist.size - currentIndex <= 20) {
             wave.fetchMore()
         }
         if (_currentSource.value == PlaylistSource.VIBE && track.isStreamed) {
@@ -1027,7 +1035,10 @@ class PlaybackController @Inject constructor(
         val currentId = _currentTrack.value?.idString ?: return
         val nextBefore = before.getOrNull(before.indexOfFirst { it.idString == currentId } + 1)
         val nextAfter = after.getOrNull(after.indexOfFirst { it.idString == currentId } + 1)
-        if (nextAfter != null && nextAfter.idString != nextBefore?.idString) prepareStandby(nextAfter)
+        if (nextAfter?.idString != nextBefore?.idString) {
+            if (BuildConfig.LOW_RESOURCE_MODE) playerRepository.dropStandby()
+            else if (nextAfter != null) prepareStandby(nextAfter)
+        }
     }
 
     /** Dislike behaves like Yandex Music: the current track is skipped right away. */
@@ -1882,7 +1893,12 @@ class PlaybackController @Inject constructor(
     private fun upcomingTracks(): List<TrackDetailsDto> {
         val queue = _currentPlaylist.value
         val currentId = _currentTrack.value?.idString
-        return queue.drop(queue.indexOfFirst { it.idString == currentId } + 1).filterNot { it.isLocal }
+        val index = queue.indexOfFirst { it.idString == currentId }
+        if (BuildConfig.LOW_RESOURCE_MODE) {
+            if (_repeatMode.value == RepeatMode.ONE) return emptyList()
+            return PlaybackQueue.upcoming(queue, index, _currentSource.value, ProtectedCacheWindow.NEXT_WINDOW, ::skippedOnTheWay)
+        }
+        return queue.drop(index + 1).filterNot { it.isLocal }
     }
 
     private fun canAttemptOnlineRetry(current: TrackDetailsDto, failure: PlaybackFailure): Boolean {
@@ -2299,23 +2315,35 @@ class PlaybackController @Inject constructor(
         if (track.isRadio) return
         scope.launch {
             val nextId = track.idString
+            val currentId = _currentTrack.value?.idString
+            val cached = reserve.qualityOf(nextId)
+            val compatible = soundMode.compatible.value
+            val readyCopy = if (BuildConfig.LOW_RESOURCE_MODE && cached != null && (cached.isLossless || compatible) &&
+                isUsableReserveCopy(nextId, cached, compatible)
+            ) copyUri(nextId) else null
             val url = when {
                 track.isLocal -> track.localUri ?: return@launch
                 currentLink() != LinkState.NONE && nextId !in failedBypassTrackIds ->
                     censorBypass.nextPreferredFallbackUrl(track, failedBypassUrls[nextId].orEmpty()) ?: when {
                         preloadManager.hasPlayableCopy(nextId) -> ""
+                        readyCopy != null -> readyCopy
                         RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
                         smoothOrigin(nextId) == SmoothOrigin.COPY -> copyUri(nextId) ?: return@launch
                         smoothOrigin(nextId) == SmoothOrigin.LIGHT_STREAM -> lightStream(nextId)?.url ?: return@launch
                         else -> preloadManager.getOrFetchUrl(nextId)?.let { stream ->
                             val copy = reserve.qualityOf(nextId)
-                            if (copy != null && RoadPlan.copyIsEnough(preloadManager.qualityOf(nextId), copy)) copyUri(nextId) ?: stream else stream
+                            if (copy != null && isUsableReserveCopy(nextId, copy, compatible) &&
+                                RoadPlan.copyIsEnough(preloadManager.qualityOf(nextId), copy)
+                            ) copyUri(nextId) ?: stream else stream
                         } ?: return@launch
                     }
                 preloadManager.hasPlayableCopy(nextId) -> ""
                 RoadPlan.originFor(currentLink(), link.mayTryStream(), reserve.has(nextId)) == TrackOrigin.COPY -> copyUri(nextId) ?: return@launch
                 else -> return@launch
             }
+            if (BuildConfig.LOW_RESOURCE_MODE && (_currentTrack.value?.idString != currentId ||
+                    upcomingTracks().firstOrNull()?.idString != nextId)
+            ) return@launch
             playerRepository.prepareNextTrack(nextId, url, track.title, track.artists.firstOrNull()?.name, coverUrlFor(track), track.albums.firstOrNull()?.title)
         }
     }

@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.foundation.layout.fillMaxSize
 import android.graphics.BlurMaskFilter
 import android.graphics.Paint
@@ -109,7 +110,7 @@ object HiFiType {
 /** Frosted glass surface (fill + hairline border). */
 @Composable
 fun Modifier.hifiGlass(shape: Shape, fill: Color = HiFi.palette.glassFill, border: Color = HiFi.palette.glassBorder): Modifier =
-    this.clip(shape).background(fill).border(1.dp, border, shape)
+    if (LOW_RESOURCE_MODE) background(fill, shape) else clip(shape).background(fill).border(1.dp, border, shape)
 
 /**
  * A soft drop shadow drawn only OUTSIDE [shape]. A platform elevation shadow under a translucent glass
@@ -124,7 +125,7 @@ fun Modifier.hifiSoftShadow(
     color: Color = Color.Black.copy(alpha = 0.55f),
     enabled: Boolean = true
 ): Modifier {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return this
+    if (LOW_RESOURCE_MODE || !enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return this
     return this
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
@@ -147,6 +148,7 @@ fun Modifier.hifiSoftShadow(
 /** A "recessed" window: dark in night mode, softly inset in daylight mode. */
 @Composable
 fun Modifier.hifiRecessed(cornerRadius: Dp): Modifier {
+    if (LOW_RESOURCE_MODE) return background(HiFi.palette.pillFill, RoundedCornerShape(cornerRadius))
     val isDark = HiFi.palette.isDark
     return this.drawWithCache {
         val r = CornerRadius(cornerRadius.toPx())
@@ -184,6 +186,7 @@ fun Modifier.hifiRecessed(cornerRadius: Dp): Modifier {
 @Composable
 fun Modifier.hifiAnodized(shape: Shape): Modifier {
     val p = HiFi.palette
+    if (LOW_RESOURCE_MODE) return background(p.anodizedLight, shape).border(1.dp, p.textSecondary, shape)
     return this
         .clip(shape)
         .background(Brush.radialGradient(listOf(p.anodizedLight, p.anodizedDark), radius = 600f, center = Offset(0f, 0f)))
@@ -255,6 +258,10 @@ fun MetalPillButton(
 ) {
     val view = LocalView.current
     val p = HiFi.palette
+    if (LOW_RESOURCE_MODE) {
+        GlassPillButton(text = text, onClick = onClick, modifier = modifier, icon = icon, height = height, enabled = enabled)
+        return
+    }
     val shadowCol = if (p.isDark) Color.Black else Color(0xFF11141C).copy(alpha = 0.25f)
     Box(
         modifier = modifier

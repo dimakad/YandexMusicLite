@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
@@ -773,7 +774,7 @@ private fun ColumnScope.InterfacePage(state: SettingsUiState, actions: SettingsA
         ThemeAppearanceRow(state, actions)
         UiScaleRow(state.uiScaleAuto, actions.onUiScaleAutoChange, state.uiScaleManual, actions.onUiScaleManualChange)
         SafeZoneRow(state, actions)
-        SegmentedRow(Icons.Rounded.Animation, stringResource(R.string.settings_animations)) {
+        if (!LOW_RESOURCE_MODE) SegmentedRow(Icons.Rounded.Animation, stringResource(R.string.settings_animations)) {
             HiFiSegmented(
                 options = listOf(
                     stringResource(R.string.settings_animations_auto),

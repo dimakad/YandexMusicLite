@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import android.os.SystemClock
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.AnimationVector1D
@@ -49,20 +50,23 @@ fun Modifier.hifiPress(
     pressedScale: Float = 0.97f
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(pressed) {
-        if (pressed) scale.animateTo(pressedScale, tween(HiFiMotion.QUICK / 2, easing = HiFiMotion.Easing))
-        else scale.animateTo(1f, HiFiMotion.spring())
+    val pressLayer = if (LOW_RESOURCE_MODE) Modifier else {
+        val pressed by interaction.collectIsPressedAsState()
+        val scale = remember { Animatable(1f) }
+        LaunchedEffect(pressed) {
+            if (pressed) scale.animateTo(pressedScale, tween(HiFiMotion.QUICK / 2, easing = HiFiMotion.Easing))
+            else scale.animateTo(1f, HiFiMotion.spring())
+        }
+        Modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        }
     }
     val view = LocalView.current
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     this
-        .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
-        }
+        .then(pressLayer)
         .combinedClickable(
             interactionSource = interaction,
             indication = null,

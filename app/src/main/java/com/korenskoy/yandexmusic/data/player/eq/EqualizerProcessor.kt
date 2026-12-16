@@ -34,6 +34,24 @@ class EqualizerProcessor(
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         onFed?.invoke()
+        val run = prepare()
+        if (run.idle) {
+            // The AudioProcessor contract allows the caller to reuse its input immediately.
+            replaceOutputBuffer(remaining).put(inputBuffer).flip()
+        } else {
+            filter(inputBuffer, run)
+        }
+    }
+
+    /** At the output the caller retains ownership until write completes, including partial writes. */
+    internal fun forOutput(input: ByteBuffer): ByteBuffer {
+        val run = prepare()
+        if (run.idle) return input
+        filter(input.duplicate(), run)
+        return getOutput()
+    }
+
+    private fun prepare(): EqRunner {
         val format = inputAudioFormat
         val fresh = runner == null
         val run = runner ?: EqRunner(format.channelCount).also { runner = it }
@@ -44,12 +62,13 @@ class EqualizerProcessor(
             // A new start (a track, a seek): the setting as it is, no fade in
             if (fresh) run.reset()
         }
+        return run
+    }
+
+    private fun filter(inputBuffer: ByteBuffer, run: EqRunner) {
+        val format = inputAudioFormat
+        val remaining = inputBuffer.remaining()
         val output = replaceOutputBuffer(remaining)
-        if (run.idle) {
-            output.put(inputBuffer)
-            output.flip()
-            return
-        }
         val float = format.encoding == C.ENCODING_PCM_FLOAT
         val count = remaining / if (float) 4 else 2
         if (samples.size < count) samples = FloatArray(count)

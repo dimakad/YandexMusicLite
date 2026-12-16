@@ -59,9 +59,16 @@ class ReserveKeeperTest {
         upcoming: List<TrackDetailsDto>,
         more: List<TrackDetailsDto> = emptyList(),
         downloaded: Set<String> = emptySet(),
-        unavailable: Set<String> = emptySet()
-    ) {
-        ReserveKeeper(
+        unavailable: Set<String> = emptySet(),
+        eco: Boolean = false,
+        current: Set<String> = emptySet(),
+        busy: () -> Boolean = { false },
+        screenOn: () -> Boolean = { true },
+        healthyBuffer: () -> Boolean = { true },
+        resolveWithMetadata: (suspend (TrackDetailsDto) -> ResolvedStream?)? = null,
+        fetch: suspend () -> Boolean = { false }
+    ): ReserveKeeper {
+        return ReserveKeeper(
             scope = scope,
             reserve = reserve,
             limitMb = limitMb,
@@ -70,13 +77,18 @@ class ReserveKeeperTest {
                 resolved += id
                 if (id in unavailable) null else ResolvedStream("https://example.invalid/$id", StreamQuality("mp3", 192))
             },
-            streamNeedsTheLine = { false },
+            streamNeedsTheLine = busy,
             upcoming = { upcoming },
             moreTracks = { more },
             isDownloaded = { it in downloaded },
-            fetchMore = { false },
-            onStored = {}
-        ).start()
+            fetchMore = fetch,
+            onStored = {},
+            resolveTrack = resolveWithMetadata,
+            protectedWindow = { current to emptySet() },
+            isScreenInteractive = screenOn,
+            hasHealthyPlaybackBuffer = healthyBuffer,
+            eco = eco
+        ).also { it.start() }
     }
 
     private fun waitFor(condition: () -> Boolean) = runBlocking {
@@ -88,6 +100,103 @@ class ReserveKeeperTest {
 
     @After
     fun stop() = scope.cancel()
+
+    @Test
+    fun fullReserveDoesNotDownloadEvictedTracksInALoop() {
+        // The estimate of one FLAC is 30 MiB. Even the tiny first fixture must be
+        // evicted to start a second request if the priority prefix is not protected.
+        limitMb.value = 30
+        start(upcoming = emptyList(), more = listOf(track("a"), track("b")))
+        waitFor { reserve.has("a") }
+        runBlocking { delay(2500) }
+        assertEquals(listOf("a"), resolved.toList())
+        assertTrue(reserve.has("a"))
+    }
+
+    @Test
+    fun ecoFillsOnlyTwoSlotsAndWakesWhenTheQueueMoves() {
+        val queue = java.util.concurrent.CopyOnWriteArrayList(listOf(track("a"), track("b"), track("c")))
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val keeper = start(upcoming = queue, more = listOf(track("wave")), eco = true, fetch = {
+            calls.incrementAndGet()
+            false
+        })
+        waitFor { reserve.has("b") }
+        runBlocking { delay(1400) }
+        assertEquals(listOf("a", "b"), resolved.toList())
+        queue.removeAt(0)
+        keeper.queueChanged()
+        waitFor { reserve.has("c") }
+        runBlocking { delay(1300) }
+        assertEquals(listOf("a", "b", "c"), resolved.toList())
+        assertEquals(0, calls.get())
+    }
+
+    @Test
+    fun noRequestUntilPlayerHasBandwidthAndCurrentIsNeverDownloadedAgain() {
+        val busy = java.util.concurrent.atomic.AtomicBoolean(true)
+        val keeper = start(
+            upcoming = listOf(track("current"), track("next")),
+            current = setOf("current"), busy = busy::get, eco = true
+        )
+        runBlocking { delay(500) }
+        assertTrue(resolved.isEmpty())
+        busy.set(false)
+        keeper.queueChanged()
+        waitFor { reserve.has("next") }
+        assertEquals(listOf("next"), resolved.toList())
+    }
+
+    @Test
+    fun screenOffKeepsTheNextTrackAndWakesForANewQueue() {
+        val queue = java.util.concurrent.CopyOnWriteArrayList(listOf(track("a"), track("b")))
+        val checked = java.util.concurrent.atomic.AtomicBoolean()
+        val keeper = start(
+            upcoming = queue,
+            eco = true,
+            screenOn = { false },
+            healthyBuffer = {
+                if (reserve.has("a")) checked.set(true)
+                true
+            }
+        )
+        waitFor { checked.get() }
+        assertEquals(listOf("a"), resolved.toList())
+        queue.removeAt(0)
+        keeper.queueChanged()
+        waitFor { reserve.has("b") }
+        assertEquals(listOf("a", "b"), resolved.toList())
+    }
+
+    @Test
+    fun shortPauseDoesNotStartANewDownloadAndResumeDoesNotDuplicateTheFirst() {
+        start(upcoming = listOf(track("a"), track("b")), eco = true)
+        waitFor { reserve.has("a") }
+        mayFill.value = false
+        runBlocking { delay(1600) }
+        assertEquals(listOf("a"), resolved.toList())
+        mayFill.value = true
+        waitFor { reserve.has("b") }
+        assertEquals(listOf("a", "b"), resolved.toList())
+    }
+
+    @Test
+    fun failedResolutionDoesNotEvictOrRetryViaASecondResolver() {
+        val called = java.util.concurrent.atomic.AtomicInteger()
+        runBlocking {
+            reserve.store(track("old"), ResolvedStream("https://example.invalid/old", StreamQuality("mp3", 192))) { false }
+        }
+        assertTrue(reserve.has("old"))
+        limitMb.value = 30
+        start(upcoming = listOf(track("candidate")), resolveWithMetadata = {
+            called.incrementAndGet()
+            null
+        })
+        waitFor { called.get() == 1 }
+        runBlocking { delay(300) }
+        assertTrue(resolved.isEmpty())
+        assertTrue(reserve.has("old"))
+    }
 
     @Test
     fun whatComesNextGoesFirstThenMoreOfTheWave() {

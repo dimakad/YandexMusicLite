@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.player
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
@@ -383,7 +384,7 @@ internal fun PlayerCover(
                         label = "cover_change"
                     ) { shown ->
                         AsyncImage(
-                            model = ImageRequest.Builder(context).cover(shown.coverUri, CoverSize.Large).crossfade(true).build(),
+                            model = ImageRequest.Builder(context).cover(shown.coverUri, CoverSize.Large).crossfade(!LOW_RESOURCE_MODE).build(),
                             contentDescription = stringResource(R.string.cd_oblozhka),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -396,7 +397,7 @@ internal fun PlayerCover(
                         )
                     }
                     // Gloss from the top-left and a hairline rim
-                    Spacer(
+                    if (!LOW_RESOURCE_MODE) Spacer(
                         Modifier
                             .fillMaxSize()
                             .drawWithCache {
@@ -710,7 +711,7 @@ internal fun PlayerTimeline(progress: () -> Long, durationMs: Long, isPlaying: B
     var scrub by remember(durationMs) { mutableStateOf<Float?>(null) }
     Column(Modifier.fillMaxWidth()) {
         HiFiTimeline(progress, durationMs, isPlaying, onSeek, height = height, onScrub = { scrub = it })
-        TimeReadout(progress, durationMs, scrub)
+        if (!LOW_RESOURCE_MODE) TimeReadout(progress, durationMs, scrub)
     }
 }
 

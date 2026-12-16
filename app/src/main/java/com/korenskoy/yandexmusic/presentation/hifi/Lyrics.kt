@@ -1,6 +1,8 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
 import android.os.SystemClock
+import androidx.lifecycle.compose.LifecycleStartEffect
+import com.korenskoy.yandexmusic.data.player.PlaybackPolling
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -235,6 +237,10 @@ private fun SyncedLyricsView(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    LifecycleStartEffect(Unit) {
+        PlaybackPolling.startLyrics()
+        onStopOrDispose { PlaybackPolling.stopLyrics() }
+    }
     val currentLineIndex by remember(lines) {
         derivedStateOf { LyricsRules.currentIndex(lines, progress() + LEAD_MS) }
     }

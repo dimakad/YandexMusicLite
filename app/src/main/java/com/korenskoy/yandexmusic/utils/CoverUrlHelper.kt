@@ -55,11 +55,12 @@ fun String?.toCoverUrl(size: CoverSize): String? {
  * place, so the cover never appears as an empty square.
  */
 fun ImageRequest.Builder.cover(uri: String?, size: CoverSize): ImageRequest.Builder {
-    val url = uri.toCoverUrl(size) ?: return data(null)
+    val tier = if (BuildConfig.LOW_RESOURCE_MODE && size == CoverSize.Large) CoverSize.Medium else size
+    val url = uri.toCoverUrl(tier) ?: return data(null)
     data(url)
-    size(size.px)
-    memoryCacheKey(size.memoryKey(url))
-    if (size != CoverSize.Small) {
+    size(tier.px)
+    memoryCacheKey(tier.memoryKey(url))
+    if (tier != CoverSize.Small) {
         uri.toCoverUrl(CoverSize.Small)?.let { placeholderMemoryCacheKey(CoverSize.Small.memoryKey(it)) }
     }
     return this
@@ -70,6 +71,7 @@ fun ImageRequest.Builder.cover(uri: String?, size: CoverSize): ImageRequest.Buil
  * in the small one, so opening the player or moving on finds them ready.
  */
 fun prefetchCovers(context: Context, tracks: List<TrackDetailsDto>, sizes: List<CoverSize>) {
+    if (BuildConfig.LOW_RESOURCE_MODE) return
     val loader = SingletonImageLoader.get(context)
     for (track in tracks) {
         if (track.isRadio) continue

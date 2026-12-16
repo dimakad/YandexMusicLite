@@ -24,6 +24,12 @@ import javax.inject.Inject
 @HiltAndroidApp
 class YandexMusicApp : Application(), Configuration.Provider, SingletonImageLoader.Factory {
 
+    init {
+        // Some head units lack the hidden RenderNode.setOutline method. Select View layers
+        // before any content providers or activities can create a graphics layer.
+        ComposeApi28GraphicsFix.apply()
+    }
+
     /**
      * WorkManager starts on demand from this configuration (its start-up initializer is removed in the
      * manifest), so it is ready whenever it is first used — whatever order the process starts in.

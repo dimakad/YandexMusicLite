@@ -3,17 +3,21 @@ package com.korenskoy.yandexmusic.data.reserve
 import android.util.Log
 import com.korenskoy.yandexmusic.data.dto.TrackDetailsDto
 import com.korenskoy.yandexmusic.data.network.TrackPreloadManager.ResolvedStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Fills the road reserve along the way: one track at a time, while the music plays and the link is good.
@@ -37,79 +41,108 @@ internal class ReserveKeeper(
     private val isCompatibleSound: () -> Boolean = { false },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isScreenInteractive: () -> Boolean = { true },
-    private val hasHealthyPlaybackBuffer: () -> Boolean = { true }
+    private val hasHealthyPlaybackBuffer: () -> Boolean = { true },
+    private val eco: Boolean = false
 ) {
-    private var filling: Job? = null
+    private val changed = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var allowed = false
 
+    /** Wake an idle keeper on queue changes without restarting a download for an unchanged next track. */
+    fun queueChanged() {
+        changed.trySend(Unit)
+    }
+
+    @OptIn(FlowPreview::class)
     fun start() {
         scope.launch {
+            // Changing the quota cancels and joins its previous writer before trimming or clearing.
             limitMb.distinctUntilChanged().collectLatest { mb ->
-                // A smaller limit applies at once, except to what is about to play and protected history window
                 val (hard, soft) = keepSetsFor(mb)
                 withContext(ioDispatcher) {
-                    reserve.makeRoomWithWindow(mb.toBytes(), 0L, hard, soft, allowEvictSoft = false)
                     if (mb <= 0) reserve.clear()
+                    else reserve.makeRoomWithWindow(mb.toBytes(), 0L, hard, soft)
                 }
+                if (mb <= 0) return@collectLatest
+                mayFill.distinctUntilChanged()
+                    .onEach {
+                        val resumed = !allowed && it
+                        allowed = it
+                        if (resumed) queueChanged()
+                    }
+                    // Do not restart the same file when playback flickers during a track change.
+                    .debounce { if (it) 0L else STOP_GRACE_MS }
+                    .distinctUntilChanged()
+                    .collectLatest { enabled -> if (enabled) fill(mb.toBytes()) }
             }
         }
-        scope.launch {
-            combine(limitMb, mayFill) { mb, may -> if (may && mb > 0) mb else 0 }
-                .distinctUntilChanged()
-                .collectLatest { mb ->
-                    if (mb > 0) {
-                        filling?.cancel()
-                        filling = scope.launch(ioDispatcher) { fill(mb.toBytes()) }
-                    } else {
-                        // Track changes flicker the playing state: a download in progress is worth keeping
-                        delay(STOP_GRACE_MS)
-                        filling?.cancel()
-                    }
-                }
-        }
+    }
+
+    private suspend fun waitForChange(timeoutMs: Long = IDLE_MS) {
+        withTimeoutOrNull(timeoutMs) { changed.receive() }
     }
 
     private suspend fun fill(limitBytes: Long) = withContext(ioDispatcher) {
         val failed = mutableSetOf<String>()
         var askedForMore = false
         while (true) {
+            if (!allowed) {
+                waitForChange()
+                continue
+            }
+            // The plan below reads the latest queue; only later updates need to wake it.
+            changed.tryReceive()
             if (!isScreenInteractive() && hasHealthyPlaybackBuffer() && upcoming().firstOrNull()?.let { reserve.has(it.idString) } == true) {
-                delay(IDLE_MS)
+                waitForChange()
                 continue
             }
             val estBytes = estimatedTrackBytes()
-            val track = nextTrack(failed)
-            if (track == null) {
-                if (!askedForMore && reserve.usedBytes.value + estBytes <= limitBytes) {
+            val (hard, soft) = keepWindow()
+            val plan = nextTrack(failed, hard)
+            if (plan == null) {
+                if (!eco && !askedForMore && reserve.usedBytes.value + estBytes <= limitBytes) {
                     askedForMore = true
-                    if (runCatching { fetchMore() }.getOrDefault(false)) continue
+                    try {
+                        if (fetchMore()) continue
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to extend the reserve queue", e)
+                    }
                 }
-                delay(IDLE_MS)
+                waitForChange()
                 askedForMore = false
                 continue
             }
+            val (track, earlier) = plan
             val minFree = if (reserve.onDrive) MIN_FREE_DRIVE_BYTES else MIN_FREE_BYTES
-            val free = reserve.freeBytes()
-            val (hardKeep, softKeep) = keepWindow()
-            if ((free in 1L until minFree) ||
-                !reserve.makeRoomWithWindow(limitBytes, estBytes, hardKeep, softKeep, allowEvictSoft = false)
-            ) {
-                delay(IDLE_MS)
+            // Plan with the estimate, but evict only after a validated file arrives, using its real size.
+            val victims = ReservePolicy.toEvictWithWindow(
+                reserve.entries.value.values, limitBytes, estBytes, hard, soft + earlier
+            )
+            if (victims == null || reserve.freeBytes() in 1L until minFree) {
+                waitForChange()
                 continue
             }
-            val stream = resolveTrack?.invoke(track) ?: resolve(track.idString)
-            val stored = stream != null && reserve.store(track, stream, streamNeedsTheLine)
-            if (stored) {
-                // Re-check quota keeping current + 2-3 tracks back + upcoming intact
+            // Avoid resolving a URL or holding an open HTTP connection while the player needs bandwidth.
+            if (streamNeedsTheLine()) {
+                waitForChange(YIELD_MS)
+                continue
+            }
+            val id = track.idString
+            val stream = if (resolveTrack != null) resolveTrack.invoke(track) else resolve(id)
+            if (!allowed || nextTrack(failed, protectedWindow().first)?.track?.idString != id) continue
+            if (stream != null && reserve.store(track, stream, streamNeedsTheLine)) {
                 val (postHard, postSoft) = keepWindow()
-                if (!reserve.makeRoomWithWindow(limitBytes, 0L, postHard, postSoft, allowEvictSoft = false)) {
-                    reserve.remove(track.idString)
-                    failed += track.idString
+                if (reserve.makeRoomWithWindow(limitBytes, 0L, postHard + id, postSoft + earlier)) {
+                    onStored(track)
+                } else {
+                    reserve.remove(id)
+                    failed += id
                 }
-                onStored(track)
                 delay(BETWEEN_TRACKS_MS)
             } else {
-                Log.w(TAG, "No copy of ${track.idString} this time")
-                failed += track.idString
+                Log.w(TAG, "No copy of $id this time")
+                failed += id
                 delay(AFTER_FAILURE_MS)
             }
         }
@@ -118,11 +151,23 @@ internal class ReserveKeeper(
     private fun estimatedTrackBytes(): Long =
         if (isCompatibleSound()) COMPATIBLE_ESTIMATE_BYTES else FLAC_ESTIMATE_BYTES
 
-    private fun nextTrack(failed: Set<String>): TrackDetailsDto? =
-        (upcoming().asSequence() + moreTracks().asSequence()).firstOrNull { track ->
+    private data class Plan(val track: TrackDetailsDto, val earlier: Set<String>)
+
+    // A lower-priority request must never evict a higher-priority copy. Otherwise the next
+    // iteration will immediately select that evicted track again, even with a stationary queue.
+    private fun nextTrack(failed: Set<String>, current: Set<String>): Plan? {
+        val queue = upcoming().asSequence()
+        val candidates = if (eco) queue else queue + moreTracks().asSequence()
+        val earlier = mutableSetOf<String>()
+        for (track in candidates) {
             val id = track.idString
-            !track.isRadio && id.isNotEmpty() && id !in failed && !reserve.has(id) && !isDownloaded(id)
+            if (track.isRadio || track.isLocal || id.isEmpty() || id in current || id in earlier) continue
+            if (eco && earlier.size >= UPCOMING_KEEP_COUNT) break
+            if (id !in failed && !reserve.has(id) && !isDownloaded(id)) return Plan(track, earlier)
+            earlier += id
         }
+        return null
+    }
 
     private fun upcomingIds(): Set<String> = upcoming().take(UPCOMING_KEEP_COUNT).mapTo(mutableSetOf()) { it.idString }
 
@@ -140,6 +185,7 @@ internal class ReserveKeeper(
     private companion object {
         const val TAG = "ReserveKeeper"
         const val STOP_GRACE_MS = 10_000L
+        const val YIELD_MS = 2_000L
         const val IDLE_MS = 60_000L
         const val BETWEEN_TRACKS_MS = 1_000L
         const val AFTER_FAILURE_MS = 30_000L

@@ -7,8 +7,8 @@ import android.media.AudioManager
 import android.os.Build
 
 /**
- * When a player last handed sound on towards the output. The app's equalizer sees every buffer on its way, so it
- * marks it; the sink hands a buffer over only when the output has taken the one before.
+ * Last PCM progress per player. Eco marks bytes accepted by the output, including partial writes.
+ * The standard path marks buffers handed to the equalizer.
  */
 class AudioFlow {
     @Volatile

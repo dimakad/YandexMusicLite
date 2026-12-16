@@ -7,6 +7,11 @@
 -keepclassmembers enum * { *; }
 -dontnote **
 
+# The Android 7.1–9 startup workaround sets this Compose flag by reflection before the first graphics layer.
+-keep class androidx.compose.ui.graphics.AndroidGraphicsContext {
+    private static boolean isRenderNodeCompatible;
+}
+
 # ------------------------------------------------------------------------------
 # 1. Strip Debug Logging in Release
 # ------------------------------------------------------------------------------

@@ -10,6 +10,8 @@ import com.korenskoy.yandexmusic.data.player.BoostConfig
 import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.audio.AudioSink
 import com.korenskoy.yandexmusic.data.player.OutputWatch
+import com.korenskoy.yandexmusic.data.player.PlaybackPolling
+import kotlinx.coroutines.channels.Channel
 import com.korenskoy.yandexmusic.data.player.AudioFlow
 import com.korenskoy.yandexmusic.data.player.StopCause
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import com.korenskoy.yandexmusic.BuildConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -196,26 +199,41 @@ class PlayerRepositoryImpl(
     private var pendingSeekPosition = -1L
     private var hasEmittedPrepareForCurrent = false
     private var hasEmittedTrackEndedForCurrent = false
+    private val resumePolling = Channel<Unit>(Channel.CONFLATED)
 
     init {
         setupPlayerListener(playerA, 0)
         setupPlayerListener(playerB, 1)
 
         scope.launch {
+            var lastSample = SystemClock.elapsedRealtime()
             while (isActive) {
                 val currentP = activePlayer
                 // The track that plays now, or the one a crossfade waits for: never the previous one, loaded to
                 // its end long ago — the cache would take the line from the new track at its start
-                if (currentP.isPlaying || awaitingIncoming) bufferedAhead = aheadOf(currentP)
-                if (currentP.isPlaying) {
-                    journal.addPlayed(PROGRESS_INTERVAL_MS)
-                    updateProgress(currentP)
-                    checkTransitionTriggers(currentP)
-                    outputMonitor.tick(currentP, indexOf(currentP), outgoingPlayer != null || awaitingIncoming)
-                    delay(PROGRESS_INTERVAL_MS)
+                val playing = currentP.isPlaying
+                val duration = if (playing || awaitingIncoming) currentP.duration else 0L
+                if (playing || awaitingIncoming) bufferedAhead = aheadOf(currentP, duration)
+                if (playing) {
+                    val position = currentP.currentPosition
+                    val now = SystemClock.elapsedRealtime()
+                    journal.addPlayed(now - maxOf(lastSample, playbackStartedAtMs[indexOf(currentP)]))
+                    lastSample = now
+                    updateProgress(position)
+                    checkTransitionTriggers(currentP, position, duration)
+                    outputMonitor.tick(currentP, indexOf(currentP), outgoingPlayer != null || awaitingIncoming, position, duration)
+                    delay(PlaybackPolling.intervalMs(
+                        BuildConfig.LOW_RESOURCE_MODE, position, duration, crossfadeDurationMs, inTransition,
+                        waitingAfterSeek || pendingSeekPosition >= 0L
+                    ))
                 } else {
                     outputMonitor.reset()
-                    delay(IDLE_INTERVAL_MS)
+                    when {
+                        !BuildConfig.LOW_RESOURCE_MODE -> delay(IDLE_INTERVAL_MS)
+                        awaitingIncoming -> delay(100L)
+                        else -> resumePolling.receive()
+                    }
+                    lastSample = SystemClock.elapsedRealtime()
                 }
             }
         }
@@ -225,8 +243,7 @@ class PlayerRepositoryImpl(
 
     override val currentStreamHost: String? get() = streamHostOf(activePlayer)
 
-    private fun updateProgress(player: ExoPlayer) {
-        val position = player.currentPosition
+    private fun updateProgress(position: Long) {
         if (SystemClock.elapsedRealtime() - lastSeekTimestamp < 600L && pendingSeekPosition >= 0L) {
             // Ignore stale positions reported right after a seek until the player catches up.
             if (abs(position - pendingSeekPosition) < 400L) {
@@ -239,10 +256,10 @@ class PlayerRepositoryImpl(
         }
     }
 
-    private fun checkTransitionTriggers(player: ExoPlayer) {
+    private fun checkTransitionTriggers(player: ExoPlayer, position: Long, duration: Long) {
         if (outgoingPlayer != null) return
         val (shouldPrepare, shouldEmitEnd) = evaluateTransitionTriggers(
-            player, crossfadeDurationMs, hasEmittedPrepareForCurrent, hasEmittedTrackEndedForCurrent
+            player, position, duration, crossfadeDurationMs, hasEmittedPrepareForCurrent, hasEmittedTrackEndedForCurrent
         )
         if (shouldPrepare) {
             hasEmittedPrepareForCurrent = true
@@ -345,6 +362,7 @@ class PlayerRepositoryImpl(
             p.playbackState != Player.STATE_ENDED
         _isPlaying.value = wantsToPlay
         wakeLockHelper.setPlaying(wantsToPlay)
+        if (BuildConfig.LOW_RESOURCE_MODE && (p.isPlaying || awaitingIncoming)) resumePolling.trySend(Unit)
         // Kept on the device: the app closed while this is on was closed by Android
         journal.setPlaying(wantsToPlay)
         // Only a real STATE_BUFFERING counts as loading: a paused-but-wants-to-play limbo (focus loss) is not a
@@ -754,7 +772,7 @@ class PlayerRepositoryImpl(
         // Seeking back out of the crossfade window must allow the triggers to fire again.
         val duration = p.duration
         if (duration > 0L && duration - position > crossfadeDurationMs) hasEmittedTrackEndedForCurrent = false
-        if (duration > 0L && duration - position > PREPARE_STANDBY_THRESHOLD_MS) hasEmittedPrepareForCurrent = false
+        if (duration > 0L && duration - position > standbyThreshold(p)) hasEmittedPrepareForCurrent = false
     }
 
     override fun setDucked(ducked: Boolean) {
@@ -819,7 +837,6 @@ private const val TAG = "PlayerRepositoryImpl"
 private const val WAIT_STEP_MS = 20L
 private const val FADE_STEP_MS = 50L
 private const val QUICK_FADE_STEPS = 6
-private const val PROGRESS_INTERVAL_MS = 100L
 private const val END_DRAIN_MS = 2_000L
 private const val NEXT_TRACK_NEAR_MS = 10_000L
 private const val IDLE_INTERVAL_MS = 500L
@@ -859,8 +876,8 @@ private suspend fun fadePlayerVolume(
     alongTheClock(durationMs) { part -> setVolume(player, (from + (to - from) * part).toFloat()) }
 }
 
-private fun aheadOf(player: ExoPlayer): Long {
-    val loadedToTheEnd = player.duration > 0 && player.bufferedPosition >= player.duration - 500
+private fun aheadOf(player: ExoPlayer, duration: Long): Long {
+    val loadedToTheEnd = duration > 0 && player.bufferedPosition >= duration - 500
     return if (loadedToTheEnd) Long.MAX_VALUE else player.totalBufferedDuration
 }
 
@@ -869,24 +886,24 @@ private fun streamHostOf(player: ExoPlayer): String? {
     return uri.host?.takeIf { uri.scheme == "http" || uri.scheme == "https" }
 }
 
+private fun standbyThreshold(player: ExoPlayer): Long {
+    if (BuildConfig.LOW_RESOURCE_MODE) return PlayerRepositoryImpl.PREPARE_LOCAL_STANDBY_THRESHOLD_MS
+    val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
+    return if (scheme == "file" || scheme == "content") PlayerRepositoryImpl.PREPARE_LOCAL_STANDBY_THRESHOLD_MS
+    else PlayerRepositoryImpl.PREPARE_STANDBY_THRESHOLD_MS
+}
+
 private fun evaluateTransitionTriggers(
     player: ExoPlayer,
+    position: Long,
+    duration: Long,
     crossfadeDurationMs: Long,
     preparedAlready: Boolean,
     endedAlready: Boolean
 ): Pair<Boolean, Boolean> {
-    val duration = player.duration
-    val position = player.currentPosition
     if (duration <= 8_000L || position <= 0L) return false to false
     val remaining = duration - position
-    val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
-    val isLocalSource = scheme == "file" || scheme == "content"
-    val prepareThreshold = if (isLocalSource) {
-        PlayerRepositoryImpl.PREPARE_LOCAL_STANDBY_THRESHOLD_MS
-    } else {
-        PlayerRepositoryImpl.PREPARE_STANDBY_THRESHOLD_MS
-    }
-    val shouldPrepare = remaining <= prepareThreshold && !preparedAlready
+    val shouldPrepare = !preparedAlready && remaining <= standbyThreshold(player)
     val shouldEmitEnd = crossfadeDurationMs > 0L && remaining in 1L..crossfadeDurationMs && !endedAlready
     return shouldPrepare to shouldEmitEnd
 }
@@ -906,16 +923,16 @@ private class OutputMonitor(
         standbyOutputOpenedAt = SystemClock.elapsedRealtime()
     }
 
-    fun tick(player: ExoPlayer, playerIdx: Int, inCrossfade: Boolean) {
+    fun tick(player: ExoPlayer, playerIdx: Int, inCrossfade: Boolean, position: Long, duration: Long) {
         val flow = flows.getOrNull(playerIdx) ?: return
         if (player !== watchedPlayer || inCrossfade) {
             watchedPlayer = player
             watch.reset()
             return
         }
-        val nearEnd = player.duration > 0 && player.duration - player.currentPosition < END_DRAIN_MS
-        val playing = player.isPlaying && player.playbackState == Player.STATE_READY && !nearEnd
-        val finding = watch.tick(SystemClock.elapsedRealtime(), playing, flow.lastFedAtMs, player.currentPosition) ?: return
+        val nearEnd = duration > 0 && duration - position < END_DRAIN_MS
+        val playing = player.playbackState == Player.STATE_READY && !nearEnd
+        val finding = watch.tick(SystemClock.elapsedRealtime(), playing, flow.lastFedAtMs, position) ?: return
         val title = player.mediaMetadata.title?.toString()
         val route = runCatching(outputRoute).getOrDefault("")
         when (finding) {

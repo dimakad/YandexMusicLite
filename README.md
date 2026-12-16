@@ -1,5 +1,7 @@
 # 🎵 Yandex Music Lite
 
+> Форк на базе 1.17.4 от 16.12.2026. [Экономный режим, исправления для Android 9 и проверка кэша](LOW_RESOURCE_MODE.md). Ссылки на релизы ниже ведут к автору оригинала.
+
 <div align="center">
 
 <img src="docs/assets/logo.png" width="130" alt="Yandex Music Lite Logo" />

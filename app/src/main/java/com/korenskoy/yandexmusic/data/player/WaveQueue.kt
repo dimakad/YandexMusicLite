@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import com.korenskoy.yandexmusic.BuildConfig
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -233,7 +234,7 @@ internal class WaveQueue(
                     onFresh(fresh)
                     // Only My Wave is kept between launches; a wave by a track is not
                     if (station == MY_WAVE) cacheManager.saveWaveQueue(userFolder(), _tracks.value)
-                    preloadManager.preloadTracks(fresh.take(5).map { it.idString })
+                    if (!BuildConfig.LOW_RESOURCE_MODE) preloadManager.preloadTracks(fresh.take(5).map { it.idString })
                 }
             } catch (e: CancellationException) {
                 throw e

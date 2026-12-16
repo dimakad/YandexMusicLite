@@ -1,5 +1,20 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
+import android.os.Build
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.TextUnit
 import java.util.Locale
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
@@ -34,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -61,8 +77,34 @@ import com.korenskoy.yandexmusic.R
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+/** The cache supplies a new recorder whenever layout or palette changes. Owned by this timeline. */
+private class TimelineRecorder {
+    var refresh: (() -> Unit)? = null
+}
+
+/** Keep the full playback position for lyrics and audio. Only invalidate progress bars once per second. */
+@Composable
+internal fun rememberDisplayProgress(progress: () -> Long, durationMs: Long): () -> Long {
+    if (!LOW_RESOURCE_MODE) return progress
+    val current by rememberUpdatedState(progress)
+    return remember(durationMs) {
+        val position = derivedStateOf(structuralEqualityPolicy()) {
+            TimelineMath.displayPosition(current(), durationMs)
+        }
+        val read: () -> Long = { position.value }
+        read
+    }
+}
+
 /** Timeline arithmetic shared by the player and the car screen. Pure; unit-tested. */
 object TimelineMath {
+    /** Only the presentation clock is quantized. Never round a seek or a synced lyric timestamp. */
+    internal fun displayPosition(positionMs: Long, durationMs: Long): Long = when {
+        durationMs <= 0L || positionMs <= 0L -> 0L
+        positionMs >= durationMs -> durationMs
+        else -> positionMs / 1000L * 1000L
+    }
+
     /** Played part 0..1; 0 for an unknown duration. */
     fun fraction(positionMs: Long, durationMs: Long): Float =
         if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
@@ -111,6 +153,9 @@ fun HiFiTimeline(
     modifier: Modifier = Modifier,
     unit: Dp = 1.dp,
     height: Float = 48f,
+    readoutSize: TextUnit = 13.sp,
+    readoutHeight: TextUnit = 16.sp,
+    readoutLift: Dp = 4.dp,
     onScrub: (Float?) -> Unit = {}
 ) {
     val view = LocalView.current
@@ -124,8 +169,9 @@ fun HiFiTimeline(
     var touching by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     // A jump (new track, seek) glides: the offset from the old position springs back to 0
-    val glide = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    val clock = rememberDisplayProgress(progress, durationMs)
+    val glide = if (LOW_RESOURCE_MODE) null else remember { Animatable(0f) }
+    if (glide != null) LaunchedEffect(Unit) {
         var last = TimelineMath.fraction(progress(), duration)
         snapshotFlow { TimelineMath.fraction(progress(), duration) }.collect { now ->
             val jump = last - now
@@ -139,8 +185,8 @@ fun HiFiTimeline(
         }
     }
 
-    val groove by animateFloatAsState(if (touching) 12f else 6f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow), label = "tl_groove")
-    val bead by animateFloatAsState(if (touching) 32f else 18f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow), label = "tl_bead")
+    val groove = if (LOW_RESOURCE_MODE) 6f else animateFloatAsState(if (touching) 12f else 6f, spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow), label = "tl_groove").value
+    val bead = if (LOW_RESOURCE_MODE) 16f else animateFloatAsState(if (touching) 32f else 18f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow), label = "tl_bead").value
     // The running highlight: only while music plays and effects are on
     val sheen: State<Float>? = if (isPlaying && !lite) {
         rememberInfiniteTransition(label = "tl_sheen").animateFloat(
@@ -152,29 +198,51 @@ fun HiFiTimeline(
     } else null
 
     val shown = {
-        if (touching) dragFraction else (TimelineMath.fraction(progress(), duration) + glide.value).coerceIn(0f, 1f)
+        if (touching) dragFraction else (TimelineMath.fraction(clock(), duration) + (glide?.value ?: 0f)).coerceIn(0f, 1f)
     }
-    val percent by remember { derivedStateOf { (shown() * 100).toInt() } }
+    val percent by remember(clock) { derivedStateOf { (shown() * 100).toInt() } }
     val description = stringResource(R.string.car_timeline)
 
     val palette = HiFi.palette
+    val labels = if (LOW_RESOURCE_MODE) with(LocalDensity.current) { readoutHeight.toDp() } else 0.dp
+    fun labelPair() = TimelineMath.readout(
+        if (touching) TimelineMath.seekPosition(dragFraction, duration) else clock(), duration
+    )
+    // The API 26-28 View-backed layer toggles visibility when recorded. Doing that inside
+    // dispatchDraw schedules a redundant traversal. Record the small child before traversal
+    // and leave its parent display list intact. Keep the normal path for software canvases.
+    val layer = if (LOW_RESOURCE_MODE && Build.VERSION.SDK_INT <= 28 && view.isHardwareAccelerated) {
+        rememberGraphicsLayer()
+    } else null
+    val recorder = if (layer != null) remember(layer) { TimelineRecorder() } else null
+    if (recorder != null) LaunchedEffect(recorder, clock, durationMs) {
+        snapshotFlow { if (touching) dragFraction to 0L else null to clock() }.collect {
+            recorder.refresh?.invoke()
+            view.invalidate()
+        }
+    }
     val boxDescription = description
     val isDark = palette.isDark
     Box(
         modifier
             .fillMaxWidth()
-            .height(u(height))
+            .height(u(height) + labels)
             .semantics {
                 contentDescription = boxDescription
+                if (LOW_RESOURCE_MODE) {
+                    val (elapsed, remaining) = labelPair()
+                    stateDescription = "$elapsed, $remaining"
+                }
                 progressBarRangeInfo = ProgressBarRangeInfo(percent / 100f, 0f..1f)
                 setProgress { target ->
                     seek(TimelineMath.seekPosition(target, duration))
                     true
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(height, unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if (LOW_RESOURCE_MODE && down.position.y > u(height).toPx()) return@awaitEachGesture
                     down.consume()
                     if (duration <= 0L) return@awaitEachGesture
                     touching = true
@@ -196,7 +264,7 @@ fun HiFiTimeline(
                         }
                     }
                     val target = dragFraction
-                    scope.launch { glide.snapTo(0f) }
+                    if (glide != null) scope.launch { glide.snapTo(0f) }
                     seek(TimelineMath.seekPosition(target, duration))
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     touching = false
@@ -204,6 +272,52 @@ fun HiFiTimeline(
                 }
             }
             .drawWithCache {
+                if (LOW_RESOURCE_MODE) {
+                    val line = u(5f).toPx()
+                    val thumb = minOf(u(8f).toPx(), size.width / 2f, size.height / 2f)
+                    val mid = u(height).toPx() / 2f
+                    val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        textSize = readoutSize.toPx()
+                        typeface = Typeface.DEFAULT_BOLD
+                        fontFeatureSettings = "tnum"
+                    }
+                    val baseline = size.height - labels.toPx() / 2f - readoutLift.toPx() -
+                        (text.ascent() + text.descent()) / 2f
+                    val start = Offset(0f, mid)
+                    val ink = palette.textPrimary
+                    fun DrawScope.drawClock(
+                        times: Pair<String, String>, fraction: Float, dragging: Boolean
+                    ) {
+                        val (elapsed, remaining) = times
+                        val canvas = drawContext.canvas.nativeCanvas
+                        text.color = (if (dragging) palette.textPrimary else palette.textSecondary).toArgb()
+                        text.textAlign = Paint.Align.LEFT
+                        canvas.drawText(elapsed, 0f, baseline, text)
+                        text.textAlign = Paint.Align.RIGHT
+                        canvas.drawText(remaining, size.width, baseline, text)
+                        val x = size.width * fraction
+                        drawLine(ink.copy(alpha = 0.25f), start, Offset(size.width, mid), line)
+                        drawLine(ink, start, Offset(x, mid), line)
+                        drawCircle(ink, thumb, Offset(x.coerceIn(thumb, maxOf(thumb, size.width - thumb)), mid))
+                    }
+                    if (layer == null || recorder == null || size.width < 1f || size.height < 1f) {
+                        recorder?.refresh = null
+                        return@drawWithCache onDrawBehind { drawClock(labelPair(), shown(), touching) }
+                    }
+                    val bounds = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                    val density = this
+                    val direction = layoutDirection
+                    val record = {
+                        // Capture plain values so replay never subscribes the parent to the clock.
+                        val times = labelPair()
+                        val fraction = shown()
+                        val dragging = touching
+                        layer.record(density, direction, bounds) { drawClock(times, fraction, dragging) }
+                    }
+                    recorder.refresh = record
+                    Snapshot.withoutReadObservation { record() }
+                    return@drawWithCache onDrawBehind { drawLayer(layer) }
+                }
                 val rest = if (isDark) {
                     Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.White.copy(alpha = 0.10f)))
                 } else {

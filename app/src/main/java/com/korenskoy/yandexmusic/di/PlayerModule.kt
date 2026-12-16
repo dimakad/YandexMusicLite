@@ -14,6 +14,9 @@ import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import com.korenskoy.yandexmusic.BuildConfig
+import com.korenskoy.yandexmusic.data.player.eq.EqOutputProvider
 import com.korenskoy.yandexmusic.data.player.eq.EqualizerProcessor
 import com.korenskoy.yandexmusic.data.player.eq.EqSettings
 import com.korenskoy.yandexmusic.data.player.AppEqualizer
@@ -115,18 +118,24 @@ object PlayerModule {
         // The app's own equalizer sits in the audio path of each player: every source, the crossfade too
         val renderersFactory = object : DefaultRenderersFactory(context) {
             @Suppress("DEPRECATION")
-            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context)
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
-                    .setAudioProcessors(
-                        arrayOf(
-                            LoudnessBoostProcessor(boostRef),
-                            EqualizerProcessor(eq) { flow.fed(SystemClock.elapsedRealtime()) }
-                        )
-                    )
-                    .build()
+                val boost = LoudnessBoostProcessor(boostRef)
+                val fed = { flow.fed(SystemClock.elapsedRealtime()) }
+                if (BuildConfig.LOW_RESOURCE_MODE) {
+                    val output = AudioTrackAudioOutputProvider.Builder(context)
+                        .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
+                        .build()
+                    builder.setAudioProcessors(arrayOf(boost))
+                        .setAudioOutputProvider(EqOutputProvider(output, eq, fed))
+                } else {
+                    builder.setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider())
+                        .setAudioProcessors(arrayOf(boost, EqualizerProcessor(eq, fed)))
+                }
+                return builder.build()
+            }
         }
             .setMediaCodecSelector(audioSoftwareCodecSelector)
             .setEnableDecoderFallback(true)

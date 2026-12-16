@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.main.components
 
+import com.korenskoy.yandexmusic.presentation.hifi.rememberDisplayProgress
 import com.korenskoy.yandexmusic.presentation.hifi.showsExplicit
 import com.korenskoy.yandexmusic.presentation.hifi.TrackTitleLine
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -125,6 +126,7 @@ fun MiniPlayer(
 
     val palette = HiFi.palette
     val miniBorder = if (palette.isDark) Color.White.copy(alpha = 0.12f) else palette.glassBorder
+    val clock = rememberDisplayProgress(progress, durationMs)
     val progressTrack = if (palette.isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF11141C).copy(alpha = 0.14f)
     val progressFill = palette.textPrimary.copy(alpha = 0.88f)
     Box(
@@ -205,7 +207,7 @@ fun MiniPlayer(
             .drawBehind {
                 // Progress hairline along the bottom edge
                 if (durationMs > 0 && !track.isRadio) {
-                    val fraction = (progress().toFloat() / durationMs).coerceIn(0f, 1f)
+                    val fraction = (clock().toFloat() / durationMs).coerceIn(0f, 1f)
                     val inset = 24.dp.toPx()
                     val y = size.height - 1.dp.toPx()
                     val w = size.width - inset * 2

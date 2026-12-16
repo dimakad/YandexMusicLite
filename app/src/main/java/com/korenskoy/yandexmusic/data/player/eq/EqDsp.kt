@@ -26,7 +26,7 @@ data class EqSettings(
     /** The preamp follows the curve's peak, so a raised band never overloads the sound. */
     val noClipping: Boolean = true
 ) {
-    /** Nothing to change in the sound: the processor only copies. */
+    /** No gain or filter stages needed once the fade has finished. */
     val isFlat: Boolean
         get() = gains.all { it == 0f } && bass == 0f && treble == 0f && (noClipping || preamp == 0f)
 }
@@ -240,7 +240,7 @@ class EqRunner(private val channels: Int) {
         targetMix = if (enabled && next != null) 1.0 else 0.0
     }
 
-    /** True while there is nothing to do: off and faded out. The caller copies the sound as it is. */
+    /** True while there is nothing to do: off and faded out. The caller can pass the original sound through. */
     val idle: Boolean
         get() = mix == 0.0 && targetMix == 0.0
 

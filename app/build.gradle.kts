@@ -69,6 +69,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        val lowResourceMode = providers.gradleProperty("lowResourceMode").orElse("false").get().toBooleanStrict()
+        buildConfigField("boolean", "LOW_RESOURCE_MODE", lowResourceMode.toString())
         buildConfigField("String", "YANDEX_SALT", yandexSalt)
         buildConfigField("String", "YANDEX_DEVICE_SECRET", "\"$deviceSecret\"")
         buildConfigField("String", "YANDEX_ANDROID_SIGN_KEY", "\"$androidSignKey\"")

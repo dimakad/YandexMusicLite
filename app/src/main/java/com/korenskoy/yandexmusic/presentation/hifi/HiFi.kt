@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
@@ -10,8 +11,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -239,12 +240,12 @@ object HiFiMotion {
 
     val Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
-    fun <T> quick(): TweenSpec<T> = tween(QUICK, easing = Easing)
-    fun <T> standard(): TweenSpec<T> = tween(STANDARD, easing = Easing)
-    fun <T> large(): TweenSpec<T> = tween(LARGE, easing = Easing)
-    fun <T> windowSize(): TweenSpec<T> = tween(220, easing = Easing)
-    fun <T> tint(): TweenSpec<T> = tween(TINT, easing = Easing)
-    fun <T> spring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 620f)
+    fun <T> quick(): TweenSpec<T> = tween(if (LOW_RESOURCE_MODE) 0 else QUICK, easing = Easing)
+    fun <T> standard(): TweenSpec<T> = tween(if (LOW_RESOURCE_MODE) 0 else STANDARD, easing = Easing)
+    fun <T> large(): TweenSpec<T> = tween(if (LOW_RESOURCE_MODE) 0 else LARGE, easing = Easing)
+    fun <T> windowSize(): TweenSpec<T> = tween(if (LOW_RESOURCE_MODE) 0 else 220, easing = Easing)
+    fun <T> tint(): TweenSpec<T> = tween(if (LOW_RESOURCE_MODE) 0 else TINT, easing = Easing)
+    fun <T> spring(): FiniteAnimationSpec<T> = if (LOW_RESOURCE_MODE) snap() else spring(dampingRatio = 0.88f, stiffness = 620f)
 
     fun scrimEnter(): EnterTransition = fadeIn(standard())
     fun scrimExit(): ExitTransition = fadeOut(quick())
@@ -276,7 +277,7 @@ object HiFiLitePolicy {
 }
 
 /** True on weak devices, in battery saver and with "remove animations": drop the expensive effects. */
-val LocalHiFiLite = staticCompositionLocalOf { false }
+val LocalHiFiLite = staticCompositionLocalOf { LOW_RESOURCE_MODE }
 
 @Composable
 fun rememberHiFiLite(): Boolean {

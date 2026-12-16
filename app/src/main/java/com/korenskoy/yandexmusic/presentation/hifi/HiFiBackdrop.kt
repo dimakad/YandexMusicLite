@@ -1,5 +1,6 @@
 package com.korenskoy.yandexmusic.presentation.hifi
 
+import com.korenskoy.yandexmusic.BuildConfig.LOW_RESOURCE_MODE
 import android.graphics.Bitmap
 import com.korenskoy.yandexmusic.utils.CoverSize
 import android.os.Build
@@ -47,7 +48,7 @@ private object GrainTexture {
 }
 
 /** Grain on top of whatever was drawn before; skipped in light mode. */
-fun Modifier.hifiGrain(enabled: Boolean, alpha: Float = 0.5f): Modifier = if (!enabled) this else drawWithCache {
+fun Modifier.hifiGrain(enabled: Boolean, alpha: Float = 0.5f): Modifier = if (LOW_RESOURCE_MODE || !enabled) this else drawWithCache {
     val brush = GrainTexture.brush
     onDrawWithContent {
         drawContent()
@@ -73,6 +74,10 @@ fun HiFiBackdrop(
 ) {
     val lite = LocalHiFiLite.current
     val palette = HiFi.palette
+    if (LOW_RESOURCE_MODE) {
+        Box(modifier.fillMaxSize().background(palette.ground))
+        return
+    }
     val liveBlur = !lite && coverUrl != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(
         modifier = modifier
